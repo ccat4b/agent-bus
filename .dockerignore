@@ -1,0 +1,14 @@
+target/
+.git/
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
+docs/
+tests/
+README.md
+AGENTS.md
+CLAUDE.md
+compose.yaml
+Dockerfile
+.dockerignore

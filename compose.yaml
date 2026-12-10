@@ -1,0 +1,18 @@
+services:
+  abus-hub:
+    build: .
+    image: agent-bus:latest
+    container_name: abus-hub
+    restart: unless-stopped
+    ports:
+      - "${ABUS_PORT:-7700}:7700"
+    environment:
+      ABUS_BIND: "0.0.0.0:7700"
+      ABUS_DB: "/data/bus.db"
+      ABUS_MAX_HOPS: "${ABUS_MAX_HOPS:-16}"
+      RUST_LOG: "${RUST_LOG:-info}"
+    volumes:
+      - agent-bus-data:/data
+
+volumes:
+  agent-bus-data:
