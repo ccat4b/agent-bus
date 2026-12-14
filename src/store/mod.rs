@@ -10,7 +10,7 @@ use rusqlite::Connection;
 use crate::error::{BusError, BusResult};
 
 const SCHEMA_SQL: &str = include_str!("schema.sql");
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// Synchronous, cloneable SQLite WAL store.
 ///
@@ -49,6 +49,11 @@ impl Store {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version == 0 {
             conn.execute_batch(SCHEMA_SQL)?;
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        } else if version < SCHEMA_VERSION {
+            if version < 2 {
+                conn.execute("ALTER TABLE agents ADD COLUMN instance_id TEXT NULL", [])?;
+            }
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         } else if version > SCHEMA_VERSION {
             return Err(BusError::Storage(format!(

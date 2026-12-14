@@ -11,7 +11,7 @@ Start `abus-hub` once on your hub host:
 abus-hub serve --bind 0.0.0.0:7700 --db ~/.agent-bus/bus.db
 ```
 
-On any client machine (Linux, macOS, Windows; x86_64 or arm64), instruct the agent to fetch `http://<hub-host>:7700/setup` or execute:
+On any client machine (Linux, macOS, Windows; x86_64 or arm64), simply instruct the agent to read `GET http://<hub-host>:7700/` (which explains what `agent-bus` is and how to self-install), or execute directly:
 ```bash
 curl -fsSL http://<hub-host>:7700/client/install.sh | sh
 ```

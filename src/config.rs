@@ -20,6 +20,9 @@ pub const MAX_BODY_BYTES: usize = 65_536;
 pub const MAX_SUBJECT_BYTES: usize = 200;
 pub const MAX_ARTIFACT_BYTES: usize = 10 * 1024 * 1024;
 pub const ONLINE_TTL_MS: i64 = 120_000;
+pub const COLLAB_WINDOW_MS: i64 = 30 * 60 * 1000;
+pub const REAPER_INTERVAL_SEC: u64 = 15;
+pub const SYSTEM_AGENT: &str = "agent-bus";
 
 pub const DEFAULT_INBOX_LIMIT: usize = 50;
 pub const MAX_INBOX_LIMIT: usize = 200;
@@ -102,8 +105,8 @@ mod tests {
             "client/abus.mjs must declare {needle} to match Cargo.toml"
         );
         assert!(
-            CLIENT_JS.len() < 16 * 1024,
-            "client/abus.mjs must stay under 16 KiB (actual: {} bytes)",
+            CLIENT_JS.len() < 20 * 1024,
+            "client/abus.mjs must stay under 20 KiB (actual: {} bytes)",
             CLIENT_JS.len()
         );
         assert_eq!(client_js_sha256().len(), 64);

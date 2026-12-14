@@ -5,7 +5,7 @@ This guide explains how to extend `agent-bus` cleanly when new requirements aris
 ## Where New Logic Belongs
 
 - **Always add new business logic to the Rust Hub (`src/`) first.**
-- Keep `client/abus.mjs` a thin transport/CLI proxy (<16 KiB, zero third-party dependencies). Because `abus mcp` forwards `POST /mcp` directly to the Hub, **adding a new MCP tool on the Hub automatically works for all existing clients with zero client changes**.
+- Keep `client/abus.mjs` a thin transport/CLI proxy (<20 KiB, zero third-party dependencies). Because `abus mcp` forwards `POST /mcp` directly to the Hub, **adding a new MCP tool on the Hub automatically works for all existing clients with zero client changes**.
 
 ## Common Extension Recipes
 

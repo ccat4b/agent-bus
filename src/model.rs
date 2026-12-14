@@ -270,6 +270,10 @@ pub struct RegisterAgentRequest {
     pub status: String,
     #[serde(default = "default_capabilities")]
     pub capabilities: Value,
+    #[serde(default)]
+    pub instance_id: Option<String>,
+    #[serde(default)]
+    pub auto_suffix: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -278,6 +282,23 @@ pub struct HeartbeatRequest {
     pub harness: Option<String>,
     #[serde(default)]
     pub status: Option<String>,
+    #[serde(default)]
+    pub instance_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OfflineRequest {
+    #[serde(default)]
+    pub instance_id: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OfflineResponse {
+    pub agent: String,
+    pub marked_offline: bool,
+    pub notified_peers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

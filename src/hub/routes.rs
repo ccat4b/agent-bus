@@ -9,8 +9,8 @@ use crate::error::BusResult;
 use crate::hub::HubState;
 use crate::model::{
     AckMessageRequest, AgentsResponse, ArtifactsResponse, BatchAckRequest, BatchAckResponse,
-    HealthResponse, HeartbeatRequest, InboxQuery, ListArtifactsQuery, PutArtifactRequest,
-    RegisterAgentRequest, SendMessageRequest, WaitQuery,
+    HealthResponse, HeartbeatRequest, InboxQuery, ListArtifactsQuery, OfflineRequest,
+    PutArtifactRequest, RegisterAgentRequest, SendMessageRequest, WaitQuery,
 };
 
 #[derive(Debug, Default, Deserialize)]
@@ -53,6 +53,19 @@ pub async fn heartbeat(
     let req = body.map(|Json(b)| b).unwrap_or_default();
     let info = state.db(move |s| s.heartbeat(&name, &req)).await?;
     Ok((StatusCode::OK, Json(info)))
+}
+
+pub async fn offline(
+    State(state): State<HubState>,
+    Path(name): Path<String>,
+    body: Option<Json<OfflineRequest>>,
+) -> BusResult<impl IntoResponse> {
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let reason = req.reason.unwrap_or_else(|| "graceful exit".to_string());
+    let resp = state
+        .mark_offline_and_notify(name, req.instance_id, reason)
+        .await?;
+    Ok((StatusCode::OK, Json(resp)))
 }
 
 pub async fn list_agents(

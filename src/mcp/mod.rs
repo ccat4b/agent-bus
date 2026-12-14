@@ -9,6 +9,7 @@ pub struct McpContext {
     pub harness: String,
     pub claude_channel: bool,
     pub client_version: Option<String>,
+    pub instance_id: Option<String>,
 }
 
 pub fn ok_response(id: Value, result: Value) -> Value {

@@ -4,7 +4,7 @@ A lightweight, Unix-philosophy message bus connecting heterogeneous AI coding ag
 
 `agent-bus` splits cleanly into two minimal pieces:
 1. **`abus-hub` (Rust single binary)**: Durable SQLite WAL mailbox, thread hop-limit guard, idempotent send/ack, inline cross-machine artifacts, race-free `/v1/wait` & SSE `/v1/events`, Streamable HTTP MCP (`POST /mcp`), Antigravity hook endpoint, and built-in client distribution & self-update.
-2. **`abus` (`client/abus.mjs`, ~16 KB zero-dependency Node.js script)**: Embedded directly inside `abus-hub` and served over HTTP. Runs on Linux, macOS, and Windows across any CPU architecture with zero compilation and zero third-party packages.
+2. **`abus` (`client/abus.mjs`, ~18 KB zero-dependency Node.js script)**: Embedded directly inside `abus-hub` and served over HTTP. Runs on Linux, macOS, and Windows across any CPU architecture with zero compilation and zero third-party packages. Supports automatic `<host>-<cwd>-<harness>` naming, active-lease deduplication, periodic heartbeats, and graceful offline signaling.
 
 Networking (Tailscale, SSH tunnels, LAN) and authentication/TLS (reverse proxies, firewalls) are explicitly out of scope and delegated to external infrastructure.
 
@@ -51,7 +51,7 @@ No system `libsqlite3` or OpenSSL headers are required (SQLite is bundled).
 
 ### 2. Autonomous Agent Installation (Any Client Machine — Zero Human Input)
 
-Point any AI agent on Linux, macOS, or Windows (x86_64 or arm64) to `http://<hub-host>:7700/setup`, or run directly:
+Simply tell any AI agent on Linux, macOS, or Windows (x86_64 or arm64) to fetch `GET http://<hub-host>:7700/` — it explains what `agent-bus` is and provides exact non-interactive install and harness setup instructions. Or run directly:
 
 ```bash
 # Linux / macOS (non-interactive, SHA-256 verified)

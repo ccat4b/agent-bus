@@ -28,7 +28,7 @@ Clients send `X-Bus-Client-Version: <local-semver>`. Non-2xx responses return:
     "db_ok": true
   }
   ```
-- `GET /setup` -> `200 OK` (`text/markdown`): Autonomous setup guide with rendered Hub URL and checksum.
+- `GET /` (alias: `GET /setup`) -> `200 OK` (`text/markdown`): Self-contained overview & autonomous agent installation guide with rendered Hub URL and client SHA-256.
 - `GET /client/manifest.json` -> `200 OK`:
   ```json
   {
@@ -46,8 +46,9 @@ Clients send `X-Bus-Client-Version: <local-semver>`. Non-2xx responses return:
 
 ## 3. Core Messaging & Artifact REST API
 
-- `POST /v1/agents/register`: `{ "name", "harness", "status", "capabilities" }` -> `200 OK` `AgentInfo`
-- `POST /v1/agents/{name}/heartbeat`: optional `{ "harness", "status" }` -> `200 OK` `AgentInfo`
+- `POST /v1/agents/register`: `{ "name", "harness", "status", "capabilities", "instance_id"?, "auto_suffix"? }` -> `200 OK` `AgentInfo` (with final assigned `name`)
+- `POST /v1/agents/{name}/heartbeat`: optional `{ "harness", "status", "instance_id" }` -> `200 OK` `AgentInfo`
+- `POST /v1/agents/{name}/offline`: optional `{ "instance_id", "reason" }` -> `200 OK` `{ "agent", "marked_offline": bool, "notified_peers": [string] }` (enqueues & broadcasts `kind="fyi"` notices from `agent-bus` to recently collaborating online peers)
 - `GET /v1/agents?online_only=false` -> `200 OK` `{ "agents": [AgentInfo] }`
 - `POST /v1/messages`: `{ "from", "to", "kind", "subject", "body", "thread_id", "reply_to", "idempotency_key" }` -> `201 Created` (or `200 OK` on idempotency replay) `Message`
 - `GET /v1/messages/{id}` -> `200 OK` `Message`

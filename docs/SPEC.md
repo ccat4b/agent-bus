@@ -37,14 +37,19 @@ PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
 ```
 
-Tracked via `PRAGMA user_version = 1`. Authoritative DDL is in `src/store/schema.sql`:
-- `agents`: `name` (PK), `harness`, `status`, `capabilities_json`, `registered_at_ms`, `last_seen_ms` (`online` when `now - last_seen_ms <= 120_000`).
+Tracked via `PRAGMA user_version = 2` (auto-migrates from v1). Authoritative DDL is in `src/store/schema.sql`:
+- `agents`: `name` (PK), `harness`, `status`, `capabilities_json`, `instance_id`, `registered_at_ms`, `last_seen_ms` (`online` when `status != 'offline'` and `now - last_seen_ms <= 120_000`).
 - `messages`: `id` (`AUTOINCREMENT`), `thread_id`, `reply_to` (FK `messages.id`), `from_agent`, `to_agent`, `kind`, `subject`, `body`, `hop_count`, `idempotency_key`, `created_at_ms`, `acked_at_ms`.
 - `artifacts`: `id` (`AUTOINCREMENT`), `name`, `mime_type`, `created_by`, `thread_id`, `message_id` (FK `messages.id`), `size_bytes`, `content` (`BLOB`), `created_at_ms`.
 
 ## 4. Behavioral Invariants
 
-1. **Honest Delivery (`queued` -> `acked`)**: Two durable states only (`acked_at_ms IS NULL` vs `NOT NULL`). Store-and-forward works even if recipient is offline or unregistered.
+1. **Auto-Naming, Active-Lease Deduplication & Presence**:
+   - When `--agent` is omitted, `client/abus.mjs` derives a stable slug from `<hostname>-<cwd>-<harness>`.
+   - `POST /v1/agents/register` accepts `instance_id` and `auto_suffix: true`. If the requested name is offline (or shares `instance_id`), it is reclaimed with its existing mailbox; if occupied by a different live `instance_id`, the Hub assigns `<name>-2`, `<name>-3`, ...
+   - `abus mcp` sends heartbeats every 45s and calls `POST /v1/agents/{name}/offline` on stdin EOF / `SIGINT` / `SIGTERM`.
+   - When an agent goes offline (gracefully or via the Hub's 15s stale-heartbeat reaper), the Hub atomically marks it `offline`, clears `instance_id`, and enqueues a `kind="fyi"` notification from `agent-bus` to every currently online peer that exchanged messages with it in the last 30 minutes (using their most recent `thread_id` so blocked `bus_wait` / `<channel>` streams wake immediately).
+2. **Honest Delivery (`queued` -> `acked`)**: Two durable states only (`acked_at_ms IS NULL` vs `NOT NULL`). Store-and-forward works even if recipient is offline or unregistered.
 2. **Idempotent Send & Ack**: Duplicate `(from_agent, idempotency_key)` returns existing `Message` (`200 OK`) without re-broadcasting. Acking an already-acked message is a no-op; single-ack with mismatched `agent` returns `403 FORBIDDEN`.
 3. **Anti-Loop Hop Limit**: Computed inside `BEGIN IMMEDIATE` transaction as `COUNT(*) WHERE thread_id = ?`. Exceeding `max_hops` (default `16`, `ABUS_MAX_HOPS`) aborts with `409 Conflict` (`HOP_LIMIT_EXCEEDED`).
 4. **Pure-Data Fencing**: All text renderings for LLMs wrap peer bodies via `model::fence_message(&msg)`:
@@ -58,7 +63,7 @@ Tracked via `PRAGMA user_version = 1`. Authoritative DDL is in `src/store/schema
 6. **Version Negotiation & Autonomous Self-Update**:
    - Hub embeds `client/abus.mjs` and serves `GET /client/manifest.json` (`version`, `min_client_version`, `protocol_version`, `sha256`, `size_bytes`).
    - Every HTTP response includes `X-Bus-Version`, `X-Bus-Protocol-Version`, `X-Bus-Client-Version`, and `X-Bus-Min-Client-Version`.
-   - Clients send `X-Bus-Client-Version`. If `< min_client_version`, non-exempt endpoints return `426 Upgrade Required` (`CLIENT_UPGRADE_REQUIRED`). `/health`, `/setup`, and `/client/*` are **always exempt** so outdated clients can self-update.
+   - Clients send `X-Bus-Client-Version`. If `< min_client_version`, non-exempt endpoints return `426 Upgrade Required` (`CLIENT_UPGRADE_REQUIRED`). `/`, `/health`, `/setup`, and `/client/*` are **always exempt** so outdated clients can self-update.
    - When `min_client_version <= client_version < hub_version`, MCP `initialize` appends an update notice to `instructions` advising `abus self-update`.
    - `abus self-update` verifies SHA-256 and atomically replaces the script file (`write tmp` + `chmod 0755` + `rename`).
 

@@ -412,3 +412,171 @@ async fn thin_js_client_self_update_and_isolated_install_sh() {
     let doc_json: Value = serde_json::from_slice(&doc.stdout).unwrap();
     assert_eq!(doc_json["client_up_to_date"], true);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn thin_js_client_deduplicates_instances_and_pushes_offline_notice() {
+    let (url, _hub) = spawn_test_hub().await;
+    let script = client_script_path();
+
+    // 1. Start collaborating peer `observer-claude` with --claude-channel
+    let mut observer = Command::new("node")
+        .arg(&script)
+        .args([
+            "--url",
+            &url,
+            "--agent",
+            "observer-claude",
+            "mcp",
+            "--harness",
+            "claude-code",
+            "--claude-channel",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut obs_in = observer.stdin.take().unwrap();
+    let obs_out = observer.stdout.take().unwrap();
+    let (obs_tx, mut obs_rx) = tokio::sync::mpsc::channel::<Value>(16);
+    std::thread::spawn(move || {
+        for line in BufReader::new(obs_out).lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                if obs_tx.blocking_send(v).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    writeln!(
+        obs_in,
+        "{}",
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })
+    )
+    .unwrap();
+    obs_in.flush().unwrap();
+    let obs_init = tokio::time::timeout(Duration::from_secs(5), obs_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(obs_init["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("observer-claude"));
+
+    // 2. Start TWO concurrent MCP processes asking for the same name `worker-a`
+    let spawn_worker = || {
+        Command::new("node")
+            .arg(&script)
+            .args([
+                "--url",
+                &url,
+                "--agent",
+                "worker-a",
+                "mcp",
+                "--harness",
+                "claude-code",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+
+    let mut w1 = spawn_worker();
+    let mut w1_in = w1.stdin.take().unwrap();
+    let mut w1_out = BufReader::new(w1.stdout.take().unwrap());
+    writeln!(
+        w1_in,
+        "{}",
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })
+    )
+    .unwrap();
+    w1_in.flush().unwrap();
+    let mut line1 = String::new();
+    w1_out.read_line(&mut line1).unwrap();
+    let w1_init: Value = serde_json::from_str(line1.trim()).unwrap();
+    assert!(w1_init["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("\"worker-a\""));
+
+    // Second concurrent worker automatically gets `worker-a-2`
+    let mut w2 = spawn_worker();
+    let mut w2_in = w2.stdin.take().unwrap();
+    let mut w2_out = BufReader::new(w2.stdout.take().unwrap());
+    writeln!(
+        w2_in,
+        "{}",
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })
+    )
+    .unwrap();
+    w2_in.flush().unwrap();
+    let mut line2 = String::new();
+    w2_out.read_line(&mut line2).unwrap();
+    let w2_init: Value = serde_json::from_str(line2.trim()).unwrap();
+    assert!(w2_init["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("\"worker-a-2\""));
+
+    // 3. w1 sends a message to observer-claude so they are active collaborators
+    writeln!(
+        w1_in,
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "bus_send",
+                "arguments": {
+                    "to": "observer-claude",
+                    "subject": "Collab",
+                    "body": "Starting work"
+                }
+            }
+        })
+    )
+    .unwrap();
+    w1_in.flush().unwrap();
+    let mut send_line = String::new();
+    w1_out.read_line(&mut send_line).unwrap();
+
+    // Observer receives the collaboration message over claude/channel
+    let collab_notif = tokio::time::timeout(Duration::from_secs(5), obs_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(collab_notif["method"], "notifications/claude/channel");
+    assert_eq!(collab_notif["params"]["meta"]["from"], "worker-a");
+    let collab_thread = collab_notif["params"]["meta"]["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 4. Close w1 -> w1 notifies hub on exit -> observer immediately receives offline FYI on same thread
+    drop(w1_in);
+    assert!(w1.wait().unwrap().success());
+
+    let offline_notif = tokio::time::timeout(Duration::from_secs(5), obs_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(offline_notif["method"], "notifications/claude/channel");
+    assert_eq!(offline_notif["params"]["meta"]["from"], "agent-bus");
+    assert_eq!(offline_notif["params"]["meta"]["kind"], "fyi");
+    assert_eq!(offline_notif["params"]["meta"]["thread_id"], collab_thread);
+    assert!(offline_notif["params"]["content"]
+        .as_str()
+        .unwrap()
+        .contains("worker-a"));
+
+    // 5. Clean up w2 and observer
+    drop(w2_in);
+    assert!(w2.wait().unwrap().success());
+    drop(obs_in);
+    assert!(observer.wait().unwrap().success());
+}

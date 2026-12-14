@@ -67,6 +67,7 @@ pub async fn run() -> BusResult<()> {
             let db_path = db.unwrap_or_else(default_db_path);
             let store = Store::open(&db_path, max_hops)?;
             let state = HubState::new(store);
+            let reaper = state.spawn_reaper();
             let app = router(state);
 
             let listener = tokio::net::TcpListener::bind(bind).await?;
@@ -75,13 +76,14 @@ pub async fn run() -> BusResult<()> {
                 bind = %actual_addr,
                 db = %db_path.display(),
                 max_hops,
-                setup_url = %format!("http://{actual_addr}/setup"),
+                bootstrap_url = %format!("http://{actual_addr}/"),
                 "abus-hub listening"
             );
 
             axum::serve(listener, app)
                 .with_graceful_shutdown(shutdown_signal())
                 .await?;
+            reaper.abort();
             tracing::info!("abus-hub shut down cleanly");
             Ok(())
         }

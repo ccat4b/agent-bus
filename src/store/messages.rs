@@ -140,9 +140,11 @@ impl Store {
 
         // Touch sender presence
         tx.execute(
-            "INSERT INTO agents (name, harness, status, capabilities_json, registered_at_ms, last_seen_ms)
-             VALUES (?1, 'unknown', 'online', '{}', ?2, ?2)
-             ON CONFLICT(name) DO UPDATE SET last_seen_ms = ?2",
+            "INSERT INTO agents (name, harness, status, capabilities_json, instance_id, registered_at_ms, last_seen_ms)
+             VALUES (?1, 'unknown', 'online', '{}', NULL, ?2, ?2)
+             ON CONFLICT(name) DO UPDATE SET
+                 status = 'online',
+                 last_seen_ms = ?2",
             params![req.from, now],
         )?;
 

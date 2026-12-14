@@ -17,6 +17,8 @@ pub struct McpQuery {
     pub harness: Option<String>,
     #[serde(default)]
     pub claude_channel: bool,
+    #[serde(default)]
+    pub instance_id: Option<String>,
 }
 
 pub async fn handle_post(
@@ -42,6 +44,7 @@ pub async fn handle_post(
         harness: query.harness.unwrap_or_else(|| "mcp-http".to_string()),
         claude_channel: query.claude_channel,
         client_version,
+        instance_id: query.instance_id,
     };
 
     match handle_jsonrpc(&state, &ctx, payload).await {

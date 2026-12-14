@@ -2,9 +2,10 @@
 // Thin, zero-dependency agent-bus client (Node.js >= 18, cross-OS/cross-arch).
 // All domain logic (MCP tools, fencing, hook formatting, storage) lives in abus-hub.
 
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { hostname } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -26,10 +27,19 @@ class CliErr extends Error {
 const out = (s) => process.stdout.write(`${s}\n`);
 const err = (s) => process.stderr.write(`${s}\n`);
 const sha256 = (b) => createHash('sha256').update(b).digest('hex');
-const needAgent = (a) => {
-  if (!a) throw new CliErr('missing agent (pass --agent <name> or set ABUS_AGENT)', 2);
-  return a;
-};
+
+const slugPart = (s, max) =>
+  String(s || '').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[^a-z0-9]+|[-._]+$/g, '').slice(0, max);
+
+function deriveAgent(harness = 'cli') {
+  const host = slugPart(hostname().split('.')[0], 20) || 'host';
+  const dir = slugPart(basename(process.cwd()), 24);
+  const role = slugPart(String(harness).replace(/-code$|-stdio$/, ''), 16) || 'agent';
+  return [host, dir, role].filter(Boolean).join('-').slice(0, 64).replace(/[-._]+$/, '') || 'agent';
+}
+
+const resolveAgent = (explicit, harness) => (explicit ? String(explicit) : deriveAgent(harness));
+
 const qs = (o) => {
   const p = new URLSearchParams();
   for (const [k, v] of Object.entries(o)) if (v !== undefined && v !== null && v !== '') p.set(k, String(v));
@@ -78,8 +88,8 @@ async function api(base, path, opts = {}) {
   throw new CliErr(msg, EXIT[code] || 1);
 }
 const apiJson = async (base, path, opts) => (await api(base, path, opts)).json();
-const postJson = (base, path, body) => apiJson(base, path, {
-  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+const postJson = (base, path, body, extra = {}) => apiJson(base, path, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), ...extra,
 });
 
 async function selfUpdate(base, { check = false, force = false, quiet = false, ms = 15000 } = {}) {
@@ -143,7 +153,7 @@ async function* sseMessages(base, agent, afterId, signal) {
   }
 }
 
-async function runMcp(base, agent, { harness, claudeChannel, autoUpdate }) {
+async function runMcp(base, desiredAgent, { harness, claudeChannel, autoUpdate }) {
   if (autoUpdate && !process.env.ABUS_REEXECED) {
     try {
       const u = await selfUpdate(base, { quiet: true, ms: 1500 });
@@ -155,8 +165,59 @@ async function runMcp(base, agent, { harness, claudeChannel, autoUpdate }) {
       }
     } catch (e) { err(`auto-update skipped: ${e.message}`); }
   }
-  const path = `/mcp${qs({ agent, harness, claude_channel: claudeChannel ? 'true' : 'false' })}`;
+
+  const instanceId = randomBytes(6).toString('hex');
+  let agent = desiredAgent;
+  try {
+    const reg = await postJson(base, '/v1/agents/register', {
+      name: desiredAgent,
+      harness,
+      status: 'online',
+      instance_id: instanceId,
+      auto_suffix: true,
+      capabilities: {
+        hostname: hostname(),
+        cwd: process.cwd(),
+        pid: process.pid,
+        claude_channel: claudeChannel,
+        client_version: CLIENT_VERSION,
+      },
+    }, { signal: AbortSignal.timeout(3000) });
+    if (reg?.name) agent = reg.name;
+  } catch (e) {
+    err(`initial registration deferred: ${e.message}`);
+  }
+
+  const path = `/mcp${qs({
+    agent, harness, instance_id: instanceId, claude_channel: claudeChannel ? 'true' : 'false',
+  })}`;
   const ac = new AbortController();
+
+  const hbMs = Math.max(1000, Number(process.env.ABUS_HEARTBEAT_MS || 45000));
+  const hbTimer = setInterval(() => {
+    postJson(base, `/v1/agents/${encodeURIComponent(agent)}/heartbeat`, {
+      harness, status: 'online', instance_id: instanceId,
+    }, { signal: AbortSignal.timeout(5000) }).catch(() => {});
+  }, hbMs);
+  hbTimer.unref?.();
+
+  let offlineSent = false;
+  const markOffline = async (reason) => {
+    if (offlineSent) return;
+    offlineSent = true;
+    clearInterval(hbTimer);
+    ac.abort();
+    try {
+      await postJson(base, `/v1/agents/${encodeURIComponent(agent)}/offline`, {
+        instance_id: instanceId, reason,
+      }, { signal: AbortSignal.timeout(2000) });
+    } catch {}
+  };
+
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, () => { markOffline(`signal ${sig}`).finally(() => process.exit(0)); });
+  }
+
   let started = false;
   const startChannel = () => {
     if (!claudeChannel || started) return;
@@ -176,6 +237,7 @@ async function runMcp(base, agent, { harness, claudeChannel, autoUpdate }) {
       }
     })().catch(() => {});
   };
+
   for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
     const line = raw.trim();
     if (!line) continue;
@@ -198,7 +260,7 @@ async function runMcp(base, agent, { harness, claudeChannel, autoUpdate }) {
       if (req?.id !== undefined) out(JSON.stringify({ jsonrpc: '2.0', id: req.id, error: { code: -32000, message: `hub unreachable: ${e.message}` } }));
     }
   }
-  ac.abort();
+  await markOffline('stdin closed');
 }
 
 const fmtMsg = (m) => `#${m.id} [${m.kind}] ${m.from} -> ${m.to} (thread=${m.thread_id}, hop=${m.hop_count}) ${m.subject}\n${m.body}`;
@@ -211,9 +273,13 @@ async function main() {
   const asJson = Boolean(f.json);
   const cmd = pos[0];
   if (!cmd || f.help || cmd === 'help') {
-    return out(`abus ${CLIENT_VERSION} — thin agent-bus client\nCommands: doctor | self-update | mcp | hook antigravity | peers | send | inbox | ack | wait | watch | artifact <put|get|list>`);
+    return out(`abus ${CLIENT_VERSION} — thin agent-bus client\nCommands: doctor | whoami | self-update | mcp | hook antigravity | peers | send | inbox | ack | wait | watch | offline | artifact <put|get|list>`);
   }
 
+  if (cmd === 'whoami') {
+    const name = resolveAgent(agent, f.harness || 'cli');
+    return out(asJson ? JSON.stringify({ agent: name, hostname: hostname(), cwd: process.cwd() }) : name);
+  }
   if (cmd === 'doctor') {
     const [h, m] = await Promise.all([apiJson(base, '/health'), apiJson(base, '/client/manifest.json')]);
     const rep = {
@@ -229,13 +295,19 @@ async function main() {
     return out(r.updated ? `Updated ${r.from} -> ${r.to} (${r.path})` : r.update_available ? `Update available: ${r.version} -> ${r.latest}` : `Already up to date (${r.version}).`);
   }
   if (cmd === 'mcp') {
-    return runMcp(base, needAgent(agent), {
-      harness: String(f.harness || 'mcp-stdio'), claudeChannel: Boolean(f['claude-channel']), autoUpdate: Boolean(f['auto-update']),
+    const harness = String(f.harness || 'mcp-stdio');
+    return runMcp(base, resolveAgent(agent, harness), {
+      harness, claudeChannel: Boolean(f['claude-channel']), autoUpdate: Boolean(f['auto-update']),
     });
+  }
+  if (cmd === 'offline') {
+    const a = resolveAgent(agent, f.harness || 'cli');
+    const r = await postJson(base, `/v1/agents/${encodeURIComponent(a)}/offline`, { reason: String(f.reason || 'manual offline') });
+    return out(asJson ? JSON.stringify(r) : `Marked '${r.agent}' offline (notified: ${r.notified_peers.join(', ') || 'none'}).`);
   }
   if (cmd === 'hook') {
     if (pos[1] !== 'antigravity') throw new CliErr(`unsupported hook '${pos[1] || ''}' (expected: antigravity)`, 2);
-    const a = needAgent(agent), ms = Number(f['timeout-ms'] || 2000);
+    const a = resolveAgent(agent, 'antigravity'), ms = Number(f['timeout-ms'] || 2000);
     try {
       const body = (await readStdin()).toString('utf8').trim() || '{}';
       const r = await fetch(`${base}/v1/hooks/antigravity/${encodeURIComponent(a)}${qs({ event: f.event || 'pre-invocation', auto_ack: f['auto-ack'] ? 'true' : 'false' })}`, {
@@ -251,7 +323,7 @@ async function main() {
     return out(r.agents.length ? r.agents.map((a) => `${a.name}\t${a.harness}\tonline=${a.online}\tunread=${a.unread_count}`).join('\n') : 'No agents registered.');
   }
   if (cmd === 'send') {
-    const from = needAgent(agent);
+    const from = resolveAgent(agent, 'cli');
     if (!f.to) throw new CliErr('--to is required', 2);
     let body = f.body !== undefined ? String(f.body) : undefined;
     if (f.stdin) {
@@ -267,18 +339,18 @@ async function main() {
     return out(asJson ? JSON.stringify(m) : `Sent #${m.id} (thread=${m.thread_id}, hop=${m.hop_count})`);
   }
   if (cmd === 'inbox') {
-    const r = await apiJson(base, `/v1/inbox/${encodeURIComponent(needAgent(agent))}${qs({ state: f.state || 'queued', after_id: f.after || 0, thread_id: f.thread, limit: f.limit || 50 })}`);
+    const r = await apiJson(base, `/v1/inbox/${encodeURIComponent(resolveAgent(agent, 'cli'))}${qs({ state: f.state || 'queued', after_id: f.after || 0, thread_id: f.thread, limit: f.limit || 50 })}`);
     return out(asJson ? JSON.stringify(r) : r.messages.length ? r.messages.map(fmtMsg).join('\n---\n') : 'Inbox empty.');
   }
   if (cmd === 'ack') {
     const ids = pos.slice(1).map(Number);
     if (!ids.length || ids.some((n) => !Number.isInteger(n))) throw new CliErr('provide integer message IDs', 2);
-    const r = await postJson(base, `/v1/inbox/${encodeURIComponent(needAgent(agent))}/ack`, { ids });
+    const r = await postJson(base, `/v1/inbox/${encodeURIComponent(resolveAgent(agent, 'cli'))}/ack`, { ids });
     return out(asJson ? JSON.stringify(r) : `Acknowledged ${r.acked} message(s).`);
   }
   if (cmd === 'wait') {
     const sec = Number(f.timeout || 30);
-    const r = await apiJson(base, `/v1/wait/${encodeURIComponent(needAgent(agent))}${qs({ after_id: f.after || 0, thread_id: f.thread, timeout_sec: sec, limit: f.limit || 20 })}`, {
+    const r = await apiJson(base, `/v1/wait/${encodeURIComponent(resolveAgent(agent, 'cli'))}${qs({ after_id: f.after || 0, thread_id: f.thread, timeout_sec: sec, limit: f.limit || 20 })}`, {
       signal: AbortSignal.timeout((Math.min(sec, 60) + 15) * 1000),
     });
     out(asJson ? JSON.stringify(r) : r.messages.length ? r.messages.map(fmtMsg).join('\n---\n') : (r.timed_out ? 'Timed out.' : 'No messages.'));
@@ -292,7 +364,7 @@ async function main() {
   if (cmd === 'artifact') {
     const sub = pos[1];
     if (sub === 'put') {
-      const by = needAgent(agent);
+      const by = resolveAgent(agent, 'cli');
       if (!f.name) throw new CliErr('--name is required', 2);
       if ([f.content !== undefined, Boolean(f.file), Boolean(f.stdin)].filter(Boolean).length !== 1) throw new CliErr('specify one of --content, --file, or --stdin', 2);
       let content, encoding = 'utf8';

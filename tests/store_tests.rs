@@ -38,6 +38,8 @@ fn store_persists_across_reopen_and_tracks_unread() {
                 harness: "claude-code".to_string(),
                 status: "online".to_string(),
                 capabilities: json!({ "channel": true }),
+                instance_id: Some("inst-1".to_string()),
+                auto_suffix: false,
             })
             .unwrap();
         store
@@ -46,6 +48,7 @@ fn store_persists_across_reopen_and_tracks_unread() {
                 &HeartbeatRequest {
                     harness: Some("antigravity".to_string()),
                     status: Some("online".to_string()),
+                    instance_id: None,
                 },
             )
             .unwrap();
@@ -263,4 +266,128 @@ fn prune_removes_old_acked_and_keeps_queued() {
     assert!(store.get_message(m1.id).is_err());
     let surviving = store.get_message(m2.id).unwrap();
     assert_eq!(surviving.reply_to, None);
+}
+
+#[test]
+fn register_auto_suffix_deduplicates_active_instances_and_reclaims_offline() {
+    let store = Store::open_in_memory(16).unwrap();
+
+    let a1 = store
+        .register_agent(&RegisterAgentRequest {
+            name: "devbox-claude".to_string(),
+            harness: "claude-code".to_string(),
+            status: "online".to_string(),
+            capabilities: json!({}),
+            instance_id: Some("inst-a".to_string()),
+            auto_suffix: true,
+        })
+        .unwrap();
+    assert_eq!(a1.name, "devbox-claude");
+
+    // Second live instance with same desired name gets `-2`
+    let a2 = store
+        .register_agent(&RegisterAgentRequest {
+            name: "devbox-claude".to_string(),
+            harness: "claude-code".to_string(),
+            status: "online".to_string(),
+            capabilities: json!({}),
+            instance_id: Some("inst-b".to_string()),
+            auto_suffix: true,
+        })
+        .unwrap();
+    assert_eq!(a2.name, "devbox-claude-2");
+
+    // Re-registering with the SAME instance_id keeps its name
+    let a1_same = store
+        .register_agent(&RegisterAgentRequest {
+            name: "devbox-claude".to_string(),
+            harness: "claude-code".to_string(),
+            status: "online".to_string(),
+            capabilities: json!({}),
+            instance_id: Some("inst-a".to_string()),
+            auto_suffix: true,
+        })
+        .unwrap();
+    assert_eq!(a1_same.name, "devbox-claude");
+
+    // Mark inst-a offline -> new inst-c reclaims `devbox-claude`
+    let (marked, _) = store
+        .mark_offline("devbox-claude", Some("inst-a"), "exit")
+        .unwrap();
+    assert!(marked);
+
+    let a3 = store
+        .register_agent(&RegisterAgentRequest {
+            name: "devbox-claude".to_string(),
+            harness: "claude-code".to_string(),
+            status: "online".to_string(),
+            capabilities: json!({}),
+            instance_id: Some("inst-c".to_string()),
+            auto_suffix: true,
+        })
+        .unwrap();
+    assert_eq!(a3.name, "devbox-claude");
+}
+
+#[test]
+fn offline_and_stale_reaper_notify_only_online_collaborating_peers() {
+    let store = Store::open_in_memory(16).unwrap();
+
+    for name in ["alice", "bob", "charlie"] {
+        store
+            .register_agent(&RegisterAgentRequest {
+                name: name.to_string(),
+                harness: "claude-code".to_string(),
+                status: "online".to_string(),
+                capabilities: json!({}),
+                instance_id: Some(format!("inst-{name}")),
+                auto_suffix: false,
+            })
+            .unwrap();
+    }
+
+    // alice collaborates with bob (not charlie)
+    let msg = store
+        .send_message(&send_req("alice", "bob", "working together"))
+        .unwrap()
+        .message;
+
+    // Stale instance_id disconnect is ignored
+    let (ignored, notes) = store
+        .mark_offline("alice", Some("wrong-inst"), "stale")
+        .unwrap();
+    assert!(!ignored);
+    assert!(notes.is_empty());
+
+    // Real disconnect notifies bob on their active thread, NOT charlie
+    let (marked, notes) = store
+        .mark_offline("alice", Some("inst-alice"), "stdin closed")
+        .unwrap();
+    assert!(marked);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].from, "agent-bus");
+    assert_eq!(notes[0].to, "bob");
+    assert_eq!(notes[0].kind, MessageKind::Fyi);
+    assert_eq!(notes[0].thread_id, msg.thread_id);
+    assert!(notes[0].body.contains("alice"));
+    assert!(notes[0].body.contains("stdin closed"));
+
+    // Repeating offline is a no-op
+    let (marked_again, notes_again) = store.mark_offline("alice", None, "again").unwrap();
+    assert!(!marked_again);
+    assert!(notes_again.is_empty());
+
+    // Now test crash detection via stale reaper: bob collaborates with charlie, then bob goes stale
+    let msg2 = store
+        .send_message(&send_req("bob", "charlie", "take over"))
+        .unwrap()
+        .message;
+    store.set_last_seen_ms("bob", now_ms() - 300_000).unwrap();
+
+    let reaped = store.reap_stale_agents().unwrap();
+    assert_eq!(reaped.len(), 1);
+    assert_eq!(reaped[0].to, "charlie");
+    assert_eq!(reaped[0].thread_id, msg2.thread_id);
+    assert!(reaped[0].body.contains("bob"));
+    assert!(reaped[0].body.contains("heartbeat timeout"));
 }

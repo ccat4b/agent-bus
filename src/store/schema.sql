@@ -3,6 +3,7 @@ CREATE TABLE IF NOT EXISTS agents (
     harness           TEXT NOT NULL DEFAULT 'unknown',
     status            TEXT NOT NULL DEFAULT 'online',
     capabilities_json TEXT NOT NULL DEFAULT '{}',
+    instance_id       TEXT NULL,
     registered_at_ms  INTEGER NOT NULL,
     last_seen_ms      INTEGER NOT NULL
 );

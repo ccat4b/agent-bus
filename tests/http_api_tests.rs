@@ -216,6 +216,20 @@ async fn distribution_setup_and_antigravity_hook_endpoints() {
     let (url, _handle) = spawn_test_hub(16).await;
     let http = reqwest::Client::new();
 
+    // Root GET / serves the self-contained agent bootstrap guide (and is exempt from 426)
+    let root_resp = http
+        .get(format!("{url}/"))
+        .header("X-Bus-Client-Version", "0.0.1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(root_resp.status(), StatusCode::OK);
+    let root_md = root_resp.text().await.unwrap();
+    assert!(root_md.contains("What `agent-bus` Is"));
+    assert!(root_md.contains(&url));
+    assert!(root_md.contains("install.sh"));
+
+    // /setup remains an alias to GET /
     let setup = http
         .get(format!("{url}/setup"))
         .send()
@@ -224,8 +238,7 @@ async fn distribution_setup_and_antigravity_hook_endpoints() {
         .text()
         .await
         .unwrap();
-    assert!(setup.contains(&url));
-    assert!(setup.contains("install.sh"));
+    assert_eq!(setup, root_md);
 
     let script = http
         .get(format!("{url}/client/abus.mjs"))

@@ -17,12 +17,13 @@ use tokio::time::Instant;
 
 use crate::config::{
     is_version_older, BROADCAST_CAPACITY, DEFAULT_WAIT_LIMIT, DEFAULT_WAIT_TIMEOUT_SEC,
-    MAX_INBOX_LIMIT, MAX_WAIT_TIMEOUT_SEC, MIN_CLIENT_VERSION, PROTOCOL_VERSION, VERSION,
+    MAX_INBOX_LIMIT, MAX_WAIT_TIMEOUT_SEC, MIN_CLIENT_VERSION, PROTOCOL_VERSION,
+    REAPER_INTERVAL_SEC, VERSION,
 };
 use crate::error::{BusError, BusResult};
 use crate::model::{
-    validate_agent_name, validate_thread_id, InboxQuery, InboxState, Message, SendMessageRequest,
-    SendResult, WaitQuery, WaitResponse,
+    validate_agent_name, validate_thread_id, InboxQuery, InboxState, Message, OfflineResponse,
+    SendMessageRequest, SendResult, WaitQuery, WaitResponse,
 };
 use crate::store::Store;
 
@@ -66,6 +67,60 @@ impl HubState {
             self.publish(res.message.clone());
         }
         Ok(res)
+    }
+
+    /// Marks `agent` offline and broadcasts system FYI notices to recently collaborating peers.
+    pub async fn mark_offline_and_notify(
+        &self,
+        agent: String,
+        instance_id: Option<String>,
+        reason: String,
+    ) -> BusResult<OfflineResponse> {
+        let agent_for_db = agent.clone();
+        let (marked_offline, notifications) = self
+            .db(move |s| s.mark_offline(&agent_for_db, instance_id.as_deref(), &reason))
+            .await?;
+        let mut notified_peers = Vec::with_capacity(notifications.len());
+        for msg in notifications {
+            notified_peers.push(msg.to.clone());
+            self.publish(msg);
+        }
+        Ok(OfflineResponse {
+            agent,
+            marked_offline,
+            notified_peers,
+        })
+    }
+
+    /// Reaps agents whose heartbeats have expired and publishes offline notices.
+    pub async fn reap_stale_and_notify(&self) -> BusResult<usize> {
+        let notifications = self.db(|s| s.reap_stale_agents()).await?;
+        let count = notifications.len();
+        for msg in notifications {
+            self.publish(msg);
+        }
+        Ok(count)
+    }
+
+    /// Spawns the periodic stale-agent reaper task.
+    pub fn spawn_reaper(&self) -> tokio::task::JoinHandle<()> {
+        let state = self.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(REAPER_INTERVAL_SEC));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                match state.reap_stale_and_notify().await {
+                    Ok(n) if n > 0 => {
+                        tracing::info!(notifications = n, "reaped stale agents and notified peers");
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "stale-agent reaper failed");
+                    }
+                    _ => {}
+                }
+            }
+        })
     }
 
     /// Race-free long-poll for queued messages addressed to `agent`.
@@ -194,7 +249,8 @@ impl HubState {
 
 async fn version_middleware(req: Request, next: Next) -> Response {
     let path = req.uri().path();
-    let exempt = path == "/health" || path == "/setup" || path.starts_with("/client/");
+    let exempt =
+        path == "/" || path == "/health" || path == "/setup" || path.starts_with("/client/");
 
     if !exempt {
         if let Some(cv) = req
@@ -243,6 +299,7 @@ pub fn router(state: HubState) -> Router {
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024));
 
     Router::new()
+        .route("/", get(dist::setup_md))
         .route("/health", get(routes::health))
         .route("/setup", get(dist::setup_md))
         .route("/client/manifest.json", get(dist::manifest))
@@ -251,6 +308,7 @@ pub fn router(state: HubState) -> Router {
         .route("/client/install.ps1", get(dist::install_ps1))
         .route("/v1/agents/register", post(routes::register_agent))
         .route("/v1/agents/{name}/heartbeat", post(routes::heartbeat))
+        .route("/v1/agents/{name}/offline", post(routes::offline))
         .route("/v1/agents", get(routes::list_agents))
         .route("/v1/messages", post(routes::send_message))
         .route("/v1/messages/{id}", get(routes::get_message))

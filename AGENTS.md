@@ -36,15 +36,15 @@ This repository implements a complete, production-ready message bus (`abus-hub` 
 | `Dockerfile` / `compose.yaml` | Multi-stage non-root container image & Compose definition |
 | `client/abus.mjs` | Zero-dependency thin cross-platform client (<16 KiB) |
 | `client/install.{sh,ps1}` | Non-interactive autonomous installers with SHA-256 verification |
-| `client/setup.md` | Agent-readable bootstrap guide served at `GET /setup` |
+| `client/setup.md` | Self-contained agent bootstrap guide served at `GET /` (alias: `GET /setup`) |
 | `docs/` | Authoritative `SPEC.md`, `PROTOCOL.md`, `ADAPTERS.md`, `EXTENDING.md` |
 
 ## 4. Non-Negotiable Invariants & Guardrails
 
 1. **No `unsafe` code**: `#![forbid(unsafe_code)]` is enabled crate-wide.
 2. **No panics in `src/`**: Never call `.unwrap()`, `.expect()`, `panic!()`, `todo!()`, or `unimplemented!()` in `src/`. Use `?` and `BusError`. (Allowed in `tests/` and `#[cfg(test)]`.)
-3. **Keep all business logic on the Hub**: Never duplicate MCP schemas, fencing, or validation in `client/abus.mjs`. Keep `client/abus.mjs` zero-dependency and under 16 KiB (enforced by unit test).
-4. **Version lockstep**: Whenever bumping `Cargo.toml` `version`, update `CLIENT_VERSION` in `client/abus.mjs` to match (enforced by unit test). Never break `/health`, `/setup`, or `/client/*` with `426 Upgrade Required` so outdated agents can always self-update.
+3. **Keep all business logic on the Hub**: Never duplicate MCP schemas, fencing, or validation in `client/abus.mjs`. Keep `client/abus.mjs` zero-dependency and under 20 KiB (enforced by unit test).
+4. **Version lockstep**: Whenever bumping `Cargo.toml` `version`, update `CLIENT_VERSION` in `client/abus.mjs` to match (enforced by unit test). Never break `/`, `/health`, `/setup`, or `/client/*` with `426 Upgrade Required` so outdated agents can always self-update.
 5. **`stdout` is protocol output; `stderr` is logs**: NEVER log diagnostics to `stdout` in either `abus-hub` or `client/abus.mjs`.
 6. **Never hold a `MutexGuard` across `.await`**: `Store` is intentionally synchronous. In async hub handlers, ALWAYS run SQLite operations via `HubState::db(|store| ...)` (`tokio::task::spawn_blocking`).
 7. **Race-free wakeup in `/v1/wait` and `/v1/events`**: ALWAYS call `state.subscribe()` *before* querying SQLite, track `last_sent_id`, and re-query SQLite on `RecvError::Lagged`.
